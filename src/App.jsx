@@ -32,6 +32,53 @@ const CUSTOM_ROLES_KEY = 'bt_hc_custom_roles';
 const NOTES_PREFIX = 'bt_hc_notes_';
 const SUSPECTS_PREFIX = 'bt_hc_suspects_';
 
+// Dedicated PeerJS namespace + redundant public STUN servers for reliable WebRTC
+const PEER_PREFIX = 'bt-sanctuary-v2-';
+const PEER_ICE_CONFIG = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun3.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+  ],
+};
+const MAX_HOST_ID_RETRIES = 3;
+const MAX_HOST_NET_RETRIES = 4;
+const MAX_JOIN_RETRIES = 3;
+const JOIN_TIMEOUT_MS = 8500;
+const HEARTBEAT_MS = 10000;
+
+function describePeerError(err) {
+  const type = err?.type || '';
+  switch (type) {
+    case 'unavailable-id':
+      return 'That room code was already in use on the matchmaking server.';
+    case 'peer-unavailable':
+      return 'Room not found. Verify the Host still has this room open and the 5-letter code matches.';
+    case 'network':
+      return 'Lost connection to the matchmaking server. Check Wi-Fi and tap Reconnect.';
+    case 'server-error':
+      return 'Public PeerJS matchmaking server is temporarily busy. Retrying...';
+    case 'socket-error':
+    case 'socket-closed':
+      return 'Matchmaking connection dropped (often from phone sleep or switching apps).';
+    case 'webrtc':
+      return 'Direct WebRTC link was blocked. Turn off VPN / iCloud Private Relay or switch off Guest Wi-Fi.';
+    case 'ssl-unavailable':
+      return 'A secure HTTPS link is required for multiplayer.';
+    case 'browser-incompatible':
+      return 'This browser does not support WebRTC multiplayer.';
+    case 'invalid-id':
+    case 'invalid-key':
+      return 'Invalid room identifier. Please create or re-enter the room code.';
+    default:
+      return err?.message
+        ? `Connection issue: ${err.message}`
+        : `Connection error (${type || 'unknown'}).`;
+  }
+}
+
 const DEFAULT_DECK_COUNTS = {
   chemA: 10,
   chemB: 10,
@@ -636,19 +683,6 @@ function getRoleFaction(eng, roleName) {
   return normalizeFaction(parsed.faction || cr.faction);
 }
 
-function getRoleWinCondition(eng, roleName, settings) {
-  if (BUILTIN_ROLES[roleName]) {
-    return BUILTIN_ROLES[roleName].winCondition.replace('{doomDays}', settings.pbDoomDays);
-  }
-  const cr = getCustomRoleDef(eng, roleName);
-  if (cr) {
-    const parsed = cr.dslScript ? parseRoleDSL(cr.dslScript) : cr;
-    if (parsed.winCondition) return parsed.winCondition;
-    return FACTION_META[normalizeFaction(parsed.faction || cr.faction)].defaultWin;
-  }
-  return FACTION_META.village.defaultWin;
-}
-
 function getRoleDetails(eng, roleName, settings) {
   if (BUILTIN_ROLES[roleName]) {
     const b = BUILTIN_ROLES[roleName];
@@ -735,7 +769,6 @@ function pushLog(eng, text, tone = 'neutral') {
 
 /* ============================================================================
    4. SERIAL KILLER RANDOM TASK GENERATOR (~2.5 NIGHTS AVERAGE)
-   - Filters out tasks referencing cards removed (set to 0) in Deck settings.
    ============================================================================ */
 function assignSkTask(settings, prevId = null) {
   const pace = settings.skTaskPace || 'balanced';
@@ -843,7 +876,7 @@ function advanceSkTask(eng, sid, eventType, meta = {}) {
 }
 
 /* ============================================================================
-   5. WEB AUDIO API SOUND EFFECTS (Zero external audio assets needed)
+   5. WEB AUDIO API SOUND EFFECTS
    ============================================================================ */
 function createTone(freq, duration = 0.14, type = 'sine', gainVal = 0.08, endFreq = null) {
   try {
@@ -911,7 +944,6 @@ const sfx = {
     setTimeout(() => createTone(73.42, 1.2, 'sawtooth', 0.09, 55.0), 700);
   },
   winSolo() {
-    // Blade unsheathe shimmer followed by chilling minor sting
     createTone(1320, 0.22, 'sawtooth', 0.06, 310);
     setTimeout(() => createTone(1860, 0.16, 'triangle', 0.05, 520), 60);
     setTimeout(() => createTone(220, 0.85, 'sawtooth', 0.07, 207.65), 250);
@@ -919,7 +951,6 @@ const sfx = {
     setTimeout(() => createTone(110, 1.1, 'sine', 0.09, 98), 460);
   },
   winJester() {
-    // Playful bouncing carnival fanfare
     const notes = [
       { f: 523.25, t: 0, d: 0.11, ty: 'triangle' },
       { f: 659.25, t: 100, d: 0.11, ty: 'triangle' },
@@ -940,7 +971,6 @@ const sfx = {
 
 /* ============================================================================
    6. HANDCRAFTED INLINE SVG ARTWORK & REUSABLE UI CONTROLS
-   - Every SVG uses luminous strokes on dark tinted plates (zero black text).
    ============================================================================ */
 function CornerFiligree({ pos = 'tl' }) {
   const rot = { tl: 'rotate(0)', tr: 'rotate(90)', br: 'rotate(180)', bl: 'rotate(270)' }[pos];
@@ -1219,7 +1249,7 @@ function GlobalStyles() {
 }
 
 /* ============================================================================
-   6B. UNIQUE FACTION & JESTER VICTORY SCENES (High-Contrast Inline SVG)
+   6B. UNIQUE FACTION & JESTER VICTORY SCENES
    ============================================================================ */
 const VICTORY_PARTICLES = Array.from({ length: 22 }, (_, i) => ({
   id: i,
@@ -1451,9 +1481,6 @@ function VictorySceneCard({ type = 'village', subtitle = '', winnerLabel = '', e
 
 /* ============================================================================
    7. SOUND DISPATCH & HOST-AUTHORITATIVE GAME ENGINE
-   - Strictly separates public state from private player state.
-   - Supports simultaneous Night Phase, custom DSL roles, SK tasks, Jester
-     delayed vengeance, Fortifier protection, and active Cure Challenges.
    ============================================================================ */
 function playVictorySound(type) {
   if (type === 'village') sfx.winVillage();
@@ -1469,14 +1496,6 @@ function buildStandardDeck52() {
   const out = [];
   suits.forEach((s) => ranks.forEach((r) => out.push({ id: `${r}${s}`, rank: r, suit: s })));
   return shuffle(out);
-}
-
-function getAllAvailableRoleNames(eng) {
-  const names = Object.keys(BUILTIN_ROLES);
-  (eng?.customRoles || []).forEach((cr) => {
-    if (cr?.name && !names.includes(cr.name)) names.push(cr.name);
-  });
-  return names;
 }
 
 function getRoleCustomCount(settings, roleId) {
@@ -1699,7 +1718,6 @@ function evaluateWin(eng) {
   const livingPB = living.filter((p) => getRoleFaction(eng, eng.roles[p.sessionId]) === 'plaguebearer');
   const livingNonPB = living.filter((p) => getRoleFaction(eng, eng.roles[p.sessionId]) !== 'plaguebearer');
 
-  // 1. Check custom kill_count:<N> neutral wins
   for (const p of eng.players) {
     const cr = getCustomRoleDef(eng, eng.roles[p.sessionId]);
     if (!cr) continue;
@@ -1714,7 +1732,6 @@ function evaluateWin(eng) {
     }
   }
 
-  // 2. Mutual Doom (0 living)
   if (living.length === 0) {
     eng.winner = 'draw';
     eng.winReason = 'Every soul in the sanctuary perished at the Black Threshold.';
@@ -1723,7 +1740,6 @@ function evaluateWin(eng) {
     return eng.winner;
   }
 
-  // 3. Last player standing (Neutral Solo)
   if (living.length === 1) {
     const sole = living[0];
     const soleRole = eng.roles[sole.sessionId];
@@ -1737,7 +1753,6 @@ function evaluateWin(eng) {
     }
   }
 
-  // 4. Village Cure Victory
   if (eng.cureProgress >= Number(eng.settings.cureTarget || 100)) {
     eng.winner = 'village';
     eng.winReason = `Cure Progress reached ${eng.cureProgress}%! The sanctuary is saved.`;
@@ -1746,7 +1761,6 @@ function evaluateWin(eng) {
     return eng.winner;
   }
 
-  // 5. All Plaguebearers executed/dead
   const hasSoloThreat = living.some((p) => {
     const r = eng.roles[p.sessionId];
     if (r === 'Serial Killer') return true;
@@ -1762,7 +1776,6 @@ function evaluateWin(eng) {
     return eng.winner;
   }
 
-  // 6. Plaguebearer Majority
   if (livingPB.length > 0 && livingPB.length >= livingNonPB.length && !hasSoloThreat) {
     eng.winner = 'plaguebearer';
     eng.winReason = 'Plaguebearers now equal or outnumber the remaining survivors.';
@@ -1771,7 +1784,6 @@ function evaluateWin(eng) {
     return eng.winner;
   }
 
-  // 7. PB Doom Timer
   if (eng.daysSincePBExecuted >= Number(eng.settings.pbDoomDays || 5)) {
     eng.winner = 'plaguebearer';
     eng.winReason = `${eng.settings.pbDoomDays} days passed without executing a Plaguebearer.`;
@@ -1803,7 +1815,6 @@ function enterNight(eng) {
   const timerSec = Math.max(0, Number(eng.settings.nightTimerSeconds) || 0);
   eng.nightDeadline = timerSec > 0 ? Date.now() + timerSec * 1000 : 0;
 
-  // Draw 2 PB cards for every living Plaguebearer
   getLivingPlayers(eng).forEach((p) => {
     const sid = p.sessionId;
     if (getRoleFaction(eng, eng.roles[sid]) === 'plaguebearer') {
@@ -1946,7 +1957,6 @@ function resolveAfternoonVotes(eng) {
   if (eng.forcedVote) tied = [eng.forcedVote];
   const winnerOpt = tied.length > 0 ? tied[Math.floor(Math.random() * tied.length)] : 'quarantine';
 
-  // Track SK voting tasks
   Object.entries(eng.votes).forEach(([sid, v]) => {
     const isDissent = v.option !== winnerOpt;
     advanceSkTask(eng, sid, 'vote', { dissent: isDissent });
@@ -1987,7 +1997,6 @@ function resolveAfternoonVotes(eng) {
     }
   }
 
-  // Default / Quarantine branch
   const validTargets = getLivingPlayers(eng)
     .filter((p) => !(eng.settings.quarantineNoRepeat && p.sessionId === eng.lastQuarantinedId))
     .map((p) => p.sessionId);
@@ -2117,13 +2126,11 @@ function resolveNight(eng) {
     dawn: [],
   };
 
-  // Clear per-night feedback except persistent unlock warnings
   eng.players.forEach((p) => {
     eng.nightFeedback[p.sessionId] = '';
     eng.skJustUnlocked[p.sessionId] = false;
   });
 
-  // Pass 1: Fortifiers & custom protect_all / block_action
   eng.players.forEach((p) => {
     const sid = p.sessionId;
     if (!p.alive || sid === eng.quarantinedId) return;
@@ -2151,7 +2158,6 @@ function resolveNight(eng) {
     }
   });
 
-  // Pass 2: Active Night Abilities (Plaguebearer, PD, SK, Jester Vengeance, Custom)
   eng.players.forEach((p) => {
     const sid = p.sessionId;
     const role = eng.roles[sid];
@@ -2172,7 +2178,6 @@ function resolveNight(eng) {
       return;
     }
 
-    // Plaguebearer (can play PB card even if quarantined, just no normal infection)
     if (getRoleFaction(eng, role) === 'plaguebearer') {
       const offer = eng.nightPbOffers[sid] || [];
       const chosenCard = offer.find((c) => c.id === act.pbCardId) || offer[0];
@@ -2226,7 +2231,6 @@ function resolveNight(eng) {
 
     if (sid === eng.quarantinedId) return;
 
-    // Plague Doctor
     if (role === 'Plague Doctor' && act.pdAction) {
       if (act.pdAction === 'view_pb') {
         const lastTwo = eng.pbHistory.slice(-2).join(' · ') || 'None played yet';
@@ -2253,7 +2257,6 @@ function resolveNight(eng) {
       }
     }
 
-    // Serial Killer
     if (role === 'Serial Killer' && eng.skUnlocked[sid] && act.skKillTargetId) {
       ctx.killIntents.push({ by: sid, target: act.skKillTargetId, label: 'Serial Killer' });
       eng.skUnlocked[sid] = false;
@@ -2261,7 +2264,6 @@ function resolveNight(eng) {
       eng.skTask[sid] = assignSkTask(eng.settings, eng.skTask[sid]?.id);
     }
 
-    // Custom role non-defensive effects
     const cr = getCustomRoleDef(eng, role);
     if (cr && act.customAbilities) {
       const parsed = cr.dslScript ? parseRoleDSL(cr.dslScript) : cr;
@@ -2279,7 +2281,6 @@ function resolveNight(eng) {
     }
   });
 
-  // Pass 3: Apply Plague Intents
   ctx.plagueIntents.forEach(({ by, target, amount }) => {
     const tp = eng.players.find((x) => x.sessionId === target);
     if (!tp || !tp.alive) return;
@@ -2292,7 +2293,6 @@ function resolveNight(eng) {
     eng.plagueLevels[target] = (eng.plagueLevels[target] || 0) + amount;
   });
 
-  // Pass 4: Apply Direct Kill Intents
   ctx.killIntents.forEach(({ by, target, label }) => {
     const tp = eng.players.find((x) => x.sessionId === target);
     if (!tp || !tp.alive) return;
@@ -2307,7 +2307,6 @@ function resolveNight(eng) {
     }
   });
 
-  // Pass 5: Plague Death Threshold Check
   const deathLimit = Math.max(1, Number(eng.settings.plagueDeathThreshold) || 3);
   getLivingPlayers(eng).forEach((p) => {
     const sid = p.sessionId;
@@ -2322,7 +2321,6 @@ function resolveNight(eng) {
     }
   });
 
-  // Advance to next Morning
   eng.pbBlockedBySC = false;
   eng.faImmune = {};
   eng.dawnReport = ctx.dawn.length > 0 ? ctx.dawn : ['A quiet dawn breaks — no souls fell during the night.'];
@@ -2886,8 +2884,6 @@ function buildPrivateState(eng, sid) {
 
 /* ============================================================================
    8. SMART ACTIVE BOT AI
-   - Bots actually play sequences, utility cards, SK tasks, challenges, and
-     night abilities intelligently using their private state & memory.
    ============================================================================ */
 function pickBotMorningAction(eng, sid) {
   const hand = eng.hands[sid] || [];
@@ -2902,7 +2898,6 @@ function pickBotMorningAction(eng, sid) {
     return { type: 'MORNING_SWAP_PLAYER_RESP', accept: true, myCardId: hand[0]?.id };
   }
 
-  // Serial Killer pursues active task requirements!
   if (role === 'Serial Killer' && !eng.skUnlocked[sid] && eng.skTask[sid]) {
     const undone = eng.skTask[sid].items.find((it) => it.cur < it.req);
     if (undone) {
@@ -2919,7 +2914,6 @@ function pickBotMorningAction(eng, sid) {
     }
   }
 
-  // Utility cards
   if (!eng.blockChecksToday) {
     const rm = findType('REMOVE');
     if (rm) {
@@ -2935,7 +2929,6 @@ function pickBotMorningAction(eng, sid) {
     if (sf) return { type: 'MORNING_PLAY', cardId: sf.id };
   }
 
-  // Sequence logic (PB slightly prefers sabotaging when step === 2)
   const cA = findType('A');
   const cB = findType('B');
   const cC = findType('C');
@@ -2953,7 +2946,6 @@ function pickBotMorningAction(eng, sid) {
     return { type: 'MORNING_PLAY', cardId: stab.id };
   }
 
-  // Swap useless card with deck to hunt needed chemical
   const swapCard = hand.find((c) => c.type !== 'A' && c.type !== 'QBLOCK') || hand[0];
   if (swapCard && Math.random() < 0.75) return { type: 'MORNING_SWAP_DECK', cardId: swapCard.id };
   return { type: 'MORNING_PASS' };
@@ -3089,7 +3081,10 @@ export default function App() {
   const [mode, setMode] = useState('home'); // 'home' | 'lobby' | 'game'
   const [isHost, setIsHost] = useState(false);
   const [roomCode, setRoomCode] = useState('');
-  const [connStatus, setConnStatus] = useState('idle');
+  const [connStatus, setConnStatus] = useState('idle'); // 'idle' | 'connecting' | 'open' | 'reconnecting' | 'error'
+  const [connError, setConnError] = useState('');
+  const [linkedPeersCount, setLinkedPeersCount] = useState(0);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
   const [toast, setToast] = useState('');
 
   const [settings, setSettings] = useState(() => ({
@@ -3116,21 +3111,17 @@ export default function App() {
   const lastJesterSeqRef = useRef(0);
   const lastTurnAlertRef = useRef('');
 
-  // Private per-room notes & suspect tags
   const [notesText, setNotesText] = useState('');
   const [suspectTags, setSuspectTags] = useState({});
 
-  // Action picker states
   const [selectedCardId, setSelectedCardId] = useState(null);
   const [selectedTargetId, setSelectedTargetId] = useState('');
-  const [selectedTargetId2, setSelectedTargetId2] = useState('');
   const [swapMode, setSwapMode] = useState(false);
   const [voteOpt, setVoteOpt] = useState('quarantine');
   const [voteTarget, setVoteTarget] = useState('');
   const [voteChallenge, setVoteChallenge] = useState('CL');
   const [scSwapA, setScSwapA] = useState(null);
 
-  // Night duty states
   const [nightPbCardId, setNightPbCardId] = useState('');
   const [nightPbTarget1, setNightPbTarget1] = useState('');
   const [nightPbTarget2, setNightPbTarget2] = useState('');
@@ -3142,7 +3133,6 @@ export default function App() {
   const [nightCustomTargets, setNightCustomTargets] = useState({});
   const [nightWatchNote, setNightWatchNote] = useState('Keeping watch');
 
-  // Role Builder states
   const [rbId, setRbId] = useState(null);
   const [rbName, setRbName] = useState('');
   const [rbFaction, setRbFaction] = useState('village');
@@ -3151,18 +3141,85 @@ export default function App() {
   const [rbScript, setRbScript] = useState(DSL_TEMPLATES[0].script);
   const [rbImportText, setRbImportText] = useState('');
 
+  // Network & fresh-state refs (avoids stale closures in PeerJS listeners!)
   const peerRef = useRef(null);
   const connsRef = useRef({});
   const hostConnRef = useRef(null);
   const engineRef = useRef(null);
   const botTimerRef = useRef(null);
+  const retryTimerRef = useRef(null);
+  const heartbeatTimerRef = useRef(null);
+  const wakeLockRef = useRef(null);
+  const manualLeaveRef = useRef(false);
+  const hostNetRetriesRef = useRef(0);
+
+  const settingsRef = useRef(settings);
+  const customRolesRef = useRef(customRoles);
+  const lobbyPlayersRef = useRef(lobbyPlayers);
+  const roomCodeRef = useRef(roomCode);
+  const playerNameRef = useRef(playerName);
+  const isHostRef = useRef(isHost);
+  const modeRef = useRef(mode);
+
+  useEffect(() => { settingsRef.current = settings; }, [settings]);
+  useEffect(() => { customRolesRef.current = customRoles; }, [customRoles]);
+  useEffect(() => { lobbyPlayersRef.current = lobbyPlayers; }, [lobbyPlayers]);
+  useEffect(() => { roomCodeRef.current = roomCode; }, [roomCode]);
+  useEffect(() => { playerNameRef.current = playerName; }, [playerName]);
+  useEffect(() => { isHostRef.current = isHost; }, [isHost]);
+  useEffect(() => { modeRef.current = mode; }, [mode]);
 
   const showMsg = useCallback((msg) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 3200);
+    setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 3500);
   }, []);
 
-  // Persist sound toggle, settings, custom roles, notes
+  const refreshLinkedCount = useCallback(() => {
+    const openCount = Object.values(connsRef.current).filter((c) => c && c.open).length;
+    setLinkedPeersCount(openCount);
+  }, []);
+
+  const requestWakeLock = useCallback(async () => {
+    try {
+      if ('wakeLock' in navigator && !wakeLockRef.current) {
+        const lock = await navigator.wakeLock.request('screen');
+        wakeLockRef.current = lock;
+        setWakeLockActive(true);
+        lock.addEventListener?.('release', () => {
+          wakeLockRef.current = null;
+          setWakeLockActive(false);
+        });
+      }
+    } catch {
+      // Wake Lock not permitted or unsupported on this device.
+    }
+  }, []);
+
+  const releaseWakeLock = useCallback(() => {
+    try { wakeLockRef.current?.release?.(); } catch {}
+    wakeLockRef.current = null;
+    setWakeLockActive(false);
+  }, []);
+
+  const clearTimers = useCallback(() => {
+    if (retryTimerRef.current) { clearTimeout(retryTimerRef.current); retryTimerRef.current = null; }
+    if (heartbeatTimerRef.current) { clearInterval(heartbeatTimerRef.current); heartbeatTimerRef.current = null; }
+  }, []);
+
+  const teardownNetwork = useCallback(() => {
+    manualLeaveRef.current = true;
+    clearTimers();
+    releaseWakeLock();
+    Object.values(connsRef.current).forEach((c) => { try { c?.close(); } catch {} });
+    connsRef.current = {};
+    setLinkedPeersCount(0);
+    try { hostConnRef.current?.close(); } catch {}
+    hostConnRef.current = null;
+    const oldPeer = peerRef.current;
+    peerRef.current = null;
+    try { oldPeer?.destroy(); } catch {}
+  }, [clearTimers, releaseWakeLock]);
+
   useEffect(() => {
     sfx.enabled = !!settings.soundEnabled;
     saveJSON(SETTINGS_KEY, settings);
@@ -3192,13 +3249,12 @@ export default function App() {
     if (roomCode) saveJSON(`${SUSPECTS_PREFIX}${roomCode}`, updated);
   };
 
-  // Cleanup PeerJS on unmount
   useEffect(() => () => {
-    try { peerRef.current?.destroy(); } catch {}
+    teardownNetwork();
     if (botTimerRef.current) clearTimeout(botTimerRef.current);
-  }, []);
+  }, [teardownNetwork]);
 
-  // Broadcast helper on Host
+  // Broadcast helpers using fresh refs
   const syncAll = useCallback((eng) => {
     if (!eng) return;
     const pState = buildPublicState(eng);
@@ -3228,6 +3284,340 @@ export default function App() {
     });
   }, []);
 
+  // Host PeerJS connection starter (NEVER falls back to fake local/bot mode!)
+  const startHostPeer = useCallback((code, idAttempt = 0) => {
+    manualLeaveRef.current = false;
+    clearTimers();
+    const prevPeer = peerRef.current;
+    peerRef.current = null;
+    try { prevPeer?.destroy(); } catch {}
+
+    setConnStatus(idAttempt > 0 ? 'reconnecting' : 'connecting');
+    setConnError(idAttempt > 0 ? `Room code was taken — retrying with ${code}...` : '');
+
+    let peer;
+    try {
+      peer = new Peer(`${PEER_PREFIX}${code.toLowerCase()}`, {
+        debug: 1,
+        secure: true,
+        config: PEER_ICE_CONFIG,
+      });
+    } catch (e) {
+      setConnStatus('error');
+      setConnError(describePeerError(e));
+      return;
+    }
+
+    peerRef.current = peer;
+
+    peer.on('open', () => {
+      if (peerRef.current !== peer) return;
+      hostNetRetriesRef.current = 0;
+      setConnStatus('open');
+      setConnError('');
+      requestWakeLock();
+      showMsg(`Room ${code} is online and ready for players!`);
+
+      // Heartbeat keeps signaling / data channels warm across mobile routers
+      if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current);
+      heartbeatTimerRef.current = setInterval(() => {
+        if (peerRef.current !== peer) return;
+        Object.values(connsRef.current).forEach((c) => {
+          if (c && c.open) {
+            try { c.send({ type: 'ping', t: Date.now() }); } catch {}
+          }
+        });
+        if (peer.disconnected && !peer.destroyed && !manualLeaveRef.current) {
+          try { peer.reconnect(); } catch {}
+        }
+      }, HEARTBEAT_MS);
+    });
+
+    peer.on('disconnected', () => {
+      if (peerRef.current !== peer || manualLeaveRef.current) return;
+      setConnStatus('reconnecting');
+      setConnError('Matchmaking connection paused — reconnecting...');
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = setTimeout(() => {
+        if (peerRef.current === peer && !peer.destroyed && peer.disconnected) {
+          try { peer.reconnect(); } catch {}
+        }
+      }, 1500);
+    });
+
+    peer.on('error', (err) => {
+      if (peerRef.current !== peer || manualLeaveRef.current) return;
+
+      // Global room code collision? Auto-pick a fresh 5-char code if match hasn't begun
+      if (err?.type === 'unavailable-id' && !engineRef.current && idAttempt < MAX_HOST_ID_RETRIES) {
+        const freshCode = genCode(5);
+        roomCodeRef.current = freshCode;
+        setRoomCode(freshCode);
+        saveJSON(SESSION_KEY, { sessionId, name: playerNameRef.current || 'Host', roomCode: freshCode });
+        retryTimerRef.current = setTimeout(() => startHostPeer(freshCode, idAttempt + 1), 600);
+        return;
+      }
+
+      // Transient network / socket / server hiccup? Auto-reconnect without kicking to offline mode
+      if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(err?.type)) {
+        if (hostNetRetriesRef.current < MAX_HOST_NET_RETRIES) {
+          hostNetRetriesRef.current += 1;
+          setConnStatus('reconnecting');
+          setConnError(`${describePeerError(err)} (Attempt ${hostNetRetriesRef.current}/${MAX_HOST_NET_RETRIES})`);
+          if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = setTimeout(() => {
+            if (peerRef.current !== peer || manualLeaveRef.current) return;
+            if (!peer.destroyed && peer.disconnected) {
+              try { peer.reconnect(); } catch { startHostPeer(roomCodeRef.current, MAX_HOST_ID_RETRIES); }
+            } else {
+              startHostPeer(roomCodeRef.current, MAX_HOST_ID_RETRIES);
+            }
+          }, 1800 * hostNetRetriesRef.current);
+          return;
+        }
+      }
+
+      setConnStatus('error');
+      setConnError(describePeerError(err));
+      showMsg(describePeerError(err));
+    });
+
+    peer.on('connection', (conn) => {
+      if (peerRef.current !== peer) return;
+
+      conn.on('open', () => {
+        refreshLinkedCount();
+      });
+
+      conn.on('close', () => {
+        const sid = conn._btSessionId;
+        if (sid && connsRef.current[sid] === conn) {
+          delete connsRef.current[sid];
+        }
+        refreshLinkedCount();
+      });
+
+      conn.on('error', () => {
+        const sid = conn._btSessionId;
+        if (sid && connsRef.current[sid] === conn) {
+          delete connsRef.current[sid];
+        }
+        refreshLinkedCount();
+      });
+
+      conn.on('data', (msg) => {
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'ping') {
+          try { conn.send({ type: 'pong' }); } catch {}
+          return;
+        }
+        if (msg.type === 'pong') return;
+
+        if (msg.type === 'join' && msg.sessionId) {
+          const prevConn = connsRef.current[msg.sessionId];
+          if (prevConn && prevConn !== conn) {
+            try { prevConn.close(); } catch {}
+          }
+          conn._btSessionId = msg.sessionId;
+          connsRef.current[msg.sessionId] = conn;
+          refreshLinkedCount();
+
+          if (engineRef.current) {
+            const inMatch = engineRef.current.players.some((p) => p.sessionId === msg.sessionId);
+            if (inMatch) {
+              try {
+                conn.send({
+                  type: 'state',
+                  publicState: buildPublicState(engineRef.current),
+                  privateState: buildPrivateState(engineRef.current, msg.sessionId),
+                });
+              } catch {}
+            } else {
+              try {
+                conn.send({ type: 'notice', message: 'A match is already in progress in this room.' });
+              } catch {}
+            }
+            return;
+          }
+
+          const prevList = lobbyPlayersRef.current;
+          const exists = prevList.find((p) => p.sessionId === msg.sessionId);
+          const nextList = exists
+            ? prevList.map((p) => (p.sessionId === msg.sessionId ? { ...p, name: msg.name || p.name } : p))
+            : [...prevList, { sessionId: msg.sessionId, name: msg.name || 'Guest', isHost: false, isBot: false }];
+          lobbyPlayersRef.current = nextList;
+          setLobbyPlayers(nextList);
+          syncLobby(roomCodeRef.current, nextList, settingsRef.current, customRolesRef.current);
+        } else if (msg.type === 'action' && engineRef.current && msg.sessionId) {
+          processAction(engineRef.current, msg.sessionId, msg.action);
+          syncAll(engineRef.current);
+        }
+      });
+    });
+  }, [clearTimers, refreshLinkedCount, requestWakeLock, sessionId, showMsg, syncAll, syncLobby]);
+
+  // Guest PeerJS connector (uses JSON serialization for iOS Safari + retries + timeout!)
+  const connectAsGuest = useCallback((cleanName, code, attempt = 1) => {
+    manualLeaveRef.current = false;
+    clearTimers();
+    const prevConn = hostConnRef.current;
+    hostConnRef.current = null;
+    try { prevConn?.close(); } catch {}
+    const prevPeer = peerRef.current;
+    peerRef.current = null;
+    try { prevPeer?.destroy(); } catch {}
+
+    setConnStatus(attempt > 1 ? 'reconnecting' : 'connecting');
+    setConnError(attempt > 1 ? `Reconnecting to ${code} (attempt ${attempt}/${MAX_JOIN_RETRIES})...` : '');
+
+    let attemptSettled = false;
+    const failOrRetry = (errLike) => {
+      if (attemptSettled || manualLeaveRef.current) return;
+      attemptSettled = true;
+      clearTimers();
+      const friendly = describePeerError(errLike);
+      if (attempt < MAX_JOIN_RETRIES) {
+        setConnStatus('reconnecting');
+        setConnError(`${friendly} Retrying (${attempt + 1}/${MAX_JOIN_RETRIES})...`);
+        retryTimerRef.current = setTimeout(() => {
+          connectAsGuest(cleanName, code, attempt + 1);
+        }, 1600);
+      } else {
+        setConnStatus('error');
+        setConnError(friendly);
+        showMsg(friendly);
+      }
+    };
+
+    let peer;
+    try {
+      peer = new Peer(undefined, {
+        debug: 1,
+        secure: true,
+        config: PEER_ICE_CONFIG,
+      });
+    } catch (e) {
+      failOrRetry(e);
+      return;
+    }
+
+    peerRef.current = peer;
+
+    // Overall timeout catches silent WebRTC ICE hangs on mobile networks
+    retryTimerRef.current = setTimeout(() => {
+      if (!hostConnRef.current?.open) {
+        failOrRetry({ message: 'Connection timed out reaching the Host phone.' });
+      }
+    }, JOIN_TIMEOUT_MS);
+
+    peer.on('open', () => {
+      if (peerRef.current !== peer || manualLeaveRef.current) return;
+      let conn;
+      try {
+        conn = peer.connect(`${PEER_PREFIX}${code.toLowerCase()}`, {
+          reliable: true,
+          serialization: 'json',
+        });
+      } catch (e) {
+        failOrRetry(e);
+        return;
+      }
+
+      hostConnRef.current = conn;
+
+      conn.on('open', () => {
+        if (peerRef.current !== peer || manualLeaveRef.current) return;
+        attemptSettled = true;
+        if (retryTimerRef.current) { clearTimeout(retryTimerRef.current); retryTimerRef.current = null; }
+        setConnStatus('open');
+        setConnError('');
+        if (modeRef.current === 'home') setMode('lobby');
+        try {
+          conn.send({ type: 'join', sessionId, name: cleanName });
+        } catch {}
+
+        if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current);
+        heartbeatTimerRef.current = setInterval(() => {
+          if (hostConnRef.current === conn && conn.open) {
+            try { conn.send({ type: 'ping', t: Date.now() }); } catch {}
+          }
+        }, HEARTBEAT_MS);
+      });
+
+      conn.on('data', (msg) => {
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'ping') {
+          try { conn.send({ type: 'pong' }); } catch {}
+          return;
+        }
+        if (msg.type === 'pong') return;
+        if (msg.type === 'notice' && msg.message) {
+          showMsg(msg.message);
+          return;
+        }
+        if (msg.type === 'lobby') {
+          setLobbyPlayers(msg.players || []);
+          lobbyPlayersRef.current = msg.players || [];
+          if (msg.settings) { setSettings(msg.settings); settingsRef.current = msg.settings; }
+          if (msg.customRoles) { setCustomRoles(msg.customRoles); customRolesRef.current = msg.customRoles; }
+          setMode('lobby');
+        } else if (msg.type === 'state') {
+          setPub(msg.publicState);
+          setPriv(msg.privateState);
+          setMode('game');
+        }
+      });
+
+      conn.on('close', () => {
+        if (peerRef.current !== peer || manualLeaveRef.current) return;
+        if (heartbeatTimerRef.current) { clearInterval(heartbeatTimerRef.current); heartbeatTimerRef.current = null; }
+        if (attemptSettled) {
+          // Dropped after successfully connecting — auto reconnect!
+          attemptSettled = false;
+          failOrRetry({ message: 'Disconnected from Host.' });
+        }
+      });
+
+      conn.on('error', (err) => {
+        if (peerRef.current !== peer || manualLeaveRef.current) return;
+        failOrRetry(err);
+      });
+    });
+
+    peer.on('disconnected', () => {
+      if (peerRef.current !== peer || manualLeaveRef.current) return;
+      if (!peer.destroyed) {
+        try { peer.reconnect(); } catch {}
+      }
+    });
+
+    peer.on('error', (err) => {
+      if (peerRef.current !== peer || manualLeaveRef.current) return;
+      failOrRetry(err);
+    });
+  }, [clearTimers, sessionId, showMsg]);
+
+  // Auto-reconnect & restore Wake Lock whenever a phone returns from texting/backgrounding
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible' || manualLeaveRef.current || modeRef.current === 'home') return;
+      if (isHostRef.current) {
+        requestWakeLock();
+        const peer = peerRef.current;
+        if (!peer || peer.destroyed) {
+          if (roomCodeRef.current) startHostPeer(roomCodeRef.current, MAX_HOST_ID_RETRIES);
+        } else if (peer.disconnected) {
+          setConnStatus('reconnecting');
+          try { peer.reconnect(); } catch {}
+        }
+      } else if (roomCodeRef.current && (!hostConnRef.current || !hostConnRef.current.open)) {
+        connectAsGuest(playerNameRef.current || 'Player', roomCodeRef.current, 1);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [connectAsGuest, requestWakeLock, startHostPeer]);
+
   // Clear CL mismatch after 1.3s automatically on Host
   useEffect(() => {
     if (!isHost || !engineRef.current) return;
@@ -3247,12 +3637,11 @@ export default function App() {
   useEffect(() => {
     if (!isHost || pub?.phase !== 'night' || !pub?.nightDeadline) return;
     const interval = setInterval(() => {
-      if (engineRef.current?.phase === 'night' && Date.now() >= engDeadline()) {
+      if (engineRef.current?.phase === 'night' && Date.now() >= (engineRef.current?.nightDeadline || Infinity)) {
         processAction(engineRef.current, sessionId, { type: 'FORCE_RESOLVE_NIGHT' });
         syncAll(engineRef.current);
       }
     }, 1000);
-    const engDeadline = () => engineRef.current?.nightDeadline || Infinity;
     return () => clearInterval(interval);
   }, [isHost, pub?.phase, pub?.nightDeadline, sessionId, syncAll]);
 
@@ -3318,7 +3707,6 @@ export default function App() {
     }
   }, [pub]);
 
-  // Your Turn detection + audio chime
   const isMyTurn = useMemo(() => {
     if (!pub || pub.phase === 'gameover') return false;
     if (pub.activeTurnId === sessionId) return true;
@@ -3328,11 +3716,8 @@ export default function App() {
   }, [pub, sessionId]);
 
   const activeTurnName = useMemo(() => {
-    if (!pub) return '';
-    if (pub.activeTurnId) {
-      return pub.players.find((p) => p.sessionId === pub.activeTurnId)?.name || 'Player';
-    }
-    return '';
+    if (!pub || !pub.activeTurnId) return '';
+    return pub.players.find((p) => p.sessionId === pub.activeTurnId)?.name || 'Player';
   }, [pub]);
 
   useEffect(() => {
@@ -3350,7 +3735,6 @@ export default function App() {
     }
   }, [priv?.skJustUnlocked, showMsg]);
 
-  // Dispatch action (Host runs directly; Client sends over PeerJS)
   const sendAction = useCallback((action) => {
     if (isHost) {
       if (!engineRef.current) return;
@@ -3359,7 +3743,7 @@ export default function App() {
     } else if (hostConnRef.current?.open) {
       hostConnRef.current.send({ type: 'action', sessionId, action });
     } else {
-      showMsg('Not connected to Host.');
+      showMsg('Lost link to Host — tap Reconnect.');
     }
   }, [isHost, sessionId, syncAll, showMsg]);
 
@@ -3369,50 +3753,16 @@ export default function App() {
     const code = genCode(5);
     saveJSON(SESSION_KEY, { sessionId, name: cleanName, roomCode: code });
     setPlayerName(cleanName);
+    playerNameRef.current = cleanName;
     setRoomCode(code);
+    roomCodeRef.current = code;
     setIsHost(true);
-    setMode('lobby');
-    setConnStatus('connecting');
+    isHostRef.current = true;
     const initialList = [{ sessionId, name: cleanName, isHost: true, isBot: false }];
+    lobbyPlayersRef.current = initialList;
     setLobbyPlayers(initialList);
-
-    try {
-      peerRef.current?.destroy();
-      const peer = new Peer(`bt-room-${code.toLowerCase()}`);
-      peerRef.current = peer;
-      peer.on('open', () => {
-        setConnStatus('open');
-        showMsg(`Room ${code} created! Share link or code.`);
-      });
-      peer.on('error', () => {
-        setConnStatus('local');
-        showMsg(`Room ${code} ready (Local / Bot testing mode).`);
-      });
-      peer.on('connection', (conn) => {
-        conn.on('data', (msg) => {
-          if (msg?.type === 'join') {
-            connsRef.current[msg.sessionId] = conn;
-            setLobbyPlayers((prev) => {
-              const exists = prev.find((p) => p.sessionId === msg.sessionId);
-              const next = exists
-                ? prev.map((p) => (p.sessionId === msg.sessionId ? { ...p, name: msg.name } : p))
-                : [...prev, { sessionId: msg.sessionId, name: msg.name || 'Guest', isHost: false, isBot: false }];
-              if (engineRef.current) {
-                syncAll(engineRef.current);
-              } else {
-                syncLobby(code, next, settings, customRoles);
-              }
-              return next;
-            });
-          } else if (msg?.type === 'action' && engineRef.current) {
-            processAction(engineRef.current, msg.sessionId, msg.action);
-            syncAll(engineRef.current);
-          }
-        });
-      });
-    } catch {
-      setConnStatus('local');
-    }
+    setMode('lobby');
+    startHostPeer(code, 0);
   };
 
   // Client Join Sanctuary
@@ -3422,115 +3772,104 @@ export default function App() {
     if (code.length < 4) { showMsg('Enter a valid 5-character room code.'); return; }
     saveJSON(SESSION_KEY, { sessionId, name: cleanName, roomCode: code });
     setPlayerName(cleanName);
+    playerNameRef.current = cleanName;
     setRoomCode(code);
+    roomCodeRef.current = code;
     setIsHost(false);
-    setConnStatus('connecting');
+    isHostRef.current = false;
+    connectAsGuest(cleanName, code, 1);
+  };
 
-    try {
-      peerRef.current?.destroy();
-      const peer = new Peer();
-      peerRef.current = peer;
-      peer.on('open', () => {
-        const conn = peer.connect(`bt-room-${code.toLowerCase()}`, { reliable: true });
-        hostConnRef.current = conn;
-        conn.on('open', () => {
-          setConnStatus('open');
-          setMode('lobby');
-          conn.send({ type: 'join', sessionId, name: cleanName });
-        });
-        conn.on('data', (msg) => {
-          if (msg?.type === 'lobby') {
-            setLobbyPlayers(msg.players || []);
-            if (msg.settings) setSettings(msg.settings);
-            if (msg.customRoles) setCustomRoles(msg.customRoles);
-            setMode('lobby');
-          } else if (msg?.type === 'state') {
-            setPub(msg.publicState);
-            setPriv(msg.privateState);
-            setMode('game');
-          }
-        });
-        conn.on('error', () => {
-          setConnStatus('error');
-          showMsg('Could not reach Host — verify room code & Wi-Fi.');
-        });
-      });
-      peer.on('error', () => {
-        setConnStatus('error');
-        showMsg('PeerJS connection error — try same Wi-Fi network.');
-      });
-    } catch {
-      setConnStatus('error');
-      showMsg('WebRTC unavailable in this browser.');
+  const handleManualReconnect = () => {
+    if (isHost) {
+      hostNetRetriesRef.current = 0;
+      startHostPeer(roomCodeRef.current, MAX_HOST_ID_RETRIES);
+    } else {
+      connectAsGuest(playerNameRef.current || 'Player', roomCodeRef.current || joinCode.trim().toUpperCase(), 1);
     }
   };
 
-  // Lobby Bots & Settings helpers
+  const handleLeaveToHome = () => {
+    teardownNetwork();
+    engineRef.current = null;
+    setPub(null);
+    setPriv(null);
+    setLobbyPlayers([]);
+    lobbyPlayersRef.current = [];
+    setConnStatus('idle');
+    setConnError('');
+    setShowHostDrawer(false);
+    setMode('home');
+  };
+
+  // Lobby Bots & Settings helpers (broadcast cleanly outside updaters!)
   const botNames = ['Alden', 'Bram', 'Clara', 'Dorian', 'Evelyn', 'Freya', 'Gideon', 'Helena', 'Isolde', 'Julian', 'Kael'];
+  const updateLobbyPlayers = (next) => {
+    lobbyPlayersRef.current = next;
+    setLobbyPlayers(next);
+    if (isHost && roomCodeRef.current) {
+      syncLobby(roomCodeRef.current, next, settingsRef.current, customRolesRef.current);
+    }
+  };
+
   const addBot = () => {
-    setLobbyPlayers((prev) => {
-      if (prev.length >= settings.maxPlayers) return prev;
-      const used = new Set(prev.map((p) => p.name));
-      const pick = botNames.find((n) => !used.has(n)) || `Bot ${prev.length + 1}`;
-      const next = [...prev, { sessionId: uid('bot'), name: `${pick} (Bot)`, isHost: false, isBot: true }];
-      syncLobby(roomCode, next, settings, customRoles);
-      return next;
-    });
+    const prev = lobbyPlayersRef.current;
+    if (prev.length >= settingsRef.current.maxPlayers) return;
+    const used = new Set(prev.map((p) => p.name));
+    const pick = botNames.find((n) => !used.has(`${n} (Bot)`)) || `Bot ${prev.length + 1}`;
+    updateLobbyPlayers([...prev, { sessionId: uid('bot'), name: `${pick} (Bot)`, isHost: false, isBot: true }]);
   };
+
   const fillBotsTo4 = () => {
-    setLobbyPlayers((prev) => {
-      const next = [...prev];
-      while (next.length < Math.max(4, settings.minPlayers)) {
-        const used = new Set(next.map((p) => p.name));
-        const pick = botNames.find((n) => !used.has(`${n} (Bot)`)) || `Bot ${next.length + 1}`;
-        next.push({ sessionId: uid('bot'), name: `${pick} (Bot)`, isHost: false, isBot: true });
-      }
-      syncLobby(roomCode, next, settings, customRoles);
-      return next;
-    });
+    const next = [...lobbyPlayersRef.current];
+    const targetMin = Math.max(4, settingsRef.current.minPlayers);
+    while (next.length < targetMin) {
+      const used = new Set(next.map((p) => p.name));
+      const pick = botNames.find((n) => !used.has(`${n} (Bot)`)) || `Bot ${next.length + 1}`;
+      next.push({ sessionId: uid('bot'), name: `${pick} (Bot)`, isHost: false, isBot: true });
+    }
+    updateLobbyPlayers(next);
   };
+
   const removePlayer = (sid) => {
-    setLobbyPlayers((prev) => {
-      const next = prev.filter((p) => p.sessionId !== sid || p.isHost);
-      syncLobby(roomCode, next, settings, customRoles);
-      return next;
-    });
+    const next = lobbyPlayersRef.current.filter((p) => p.sessionId !== sid || p.isHost);
+    updateLobbyPlayers(next);
+  };
+
+  const applySettings = (next) => {
+    settingsRef.current = next;
+    setSettings(next);
+    if (isHost && roomCodeRef.current) {
+      syncLobby(roomCodeRef.current, lobbyPlayersRef.current, next, customRolesRef.current);
+    }
   };
 
   const patchSetting = (key, val) => {
-    setSettings((prev) => {
-      const next = { ...prev, [key]: val };
-      if (isHost && roomCode) syncLobby(roomCode, lobbyPlayers, next, customRoles);
-      return next;
-    });
+    applySettings({ ...settingsRef.current, [key]: val });
   };
 
   const patchDeckCount = (key, val) => {
-    setSettings((prev) => {
-      const next = { ...prev, deckCounts: { ...prev.deckCounts, [key]: Math.max(0, Number(val) || 0) } };
-      if (isHost && roomCode) syncLobby(roomCode, lobbyPlayers, next, customRoles);
-      return next;
+    applySettings({
+      ...settingsRef.current,
+      deckCounts: { ...settingsRef.current.deckCounts, [key]: Math.max(0, Number(val) || 0) },
     });
   };
 
   const patchCustomRoleCount = (roleKey, val) => {
-    setSettings((prev) => {
-      const next = {
-        ...prev,
-        customRoleCounts: { ...(prev.customRoleCounts || {}), [roleKey]: Math.max(0, Number(val) || 0) },
-      };
-      if (isHost && roomCode) syncLobby(roomCode, lobbyPlayers, next, customRoles);
-      return next;
+    applySettings({
+      ...settingsRef.current,
+      customRoleCounts: { ...(settingsRef.current.customRoleCounts || {}), [roleKey]: Math.max(0, Number(val) || 0) },
     });
   };
 
   const startGame = () => {
-    if (lobbyPlayers.length < Math.max(4, settings.minPlayers)) {
-      showMsg(`Need at least ${Math.max(4, settings.minPlayers)} players to start!`);
+    const playersList = lobbyPlayersRef.current;
+    if (playersList.length < Math.max(4, settingsRef.current.minPlayers)) {
+      showMsg(`Need at least ${Math.max(4, settingsRef.current.minPlayers)} players to start!`);
       return;
     }
     lastWinPlayedRef.current = '';
-    const eng = createInitialEngine(roomCode, lobbyPlayers, settings, customRoles);
+    const eng = createInitialEngine(roomCodeRef.current, playersList, settingsRef.current, customRolesRef.current);
     engineRef.current = eng;
     setMode('game');
     setActiveTab('role');
@@ -3545,7 +3884,7 @@ export default function App() {
     setPriv(null);
     setMode('lobby');
     setShowHostDrawer(false);
-    syncLobby(roomCode, lobbyPlayers, settings, customRoles);
+    syncLobby(roomCodeRef.current, lobbyPlayersRef.current, settingsRef.current, customRolesRef.current);
   };
 
   const copyInviteLink = () => {
@@ -3586,11 +3925,11 @@ export default function App() {
       basicIdea: parsedRb.basicIdea,
       winCondition: parsedRb.winCondition || FACTION_META[rbFaction].defaultWin,
     };
-    setCustomRoles((prev) => {
-      const next = prev.some((r) => r.id === id) ? prev.map((r) => (r.id === id ? entry : r)) : [...prev, entry];
-      if (isHost && roomCode) syncLobby(roomCode, lobbyPlayers, settings, next);
-      return next;
-    });
+    const prev = customRolesRef.current;
+    const next = prev.some((r) => r.id === id) ? prev.map((r) => (r.id === id ? entry : r)) : [...prev, entry];
+    customRolesRef.current = next;
+    setCustomRoles(next);
+    if (isHost && roomCodeRef.current) syncLobby(roomCodeRef.current, lobbyPlayersRef.current, settingsRef.current, next);
     setRbId(null);
     setRbName('');
     showMsg(`Saved custom role "${finalName}"!`);
@@ -3619,8 +3958,19 @@ export default function App() {
     return (parsed.abilities || []).filter((ab) => ab.phase === 'night');
   }, [pub, priv]);
 
+  const statusColor = connStatus === 'open' ? '#7ef2be' : connStatus === 'error' ? '#ff96a1' : '#8ce0ff';
+  const statusText = connStatus === 'open'
+    ? (isHost ? `● Online · ${linkedPeersCount} phone${linkedPeersCount === 1 ? '' : 's'} linked${wakeLockActive ? ' · Awake' : ''}` : '● Connected to Host')
+    : connStatus === 'reconnecting'
+      ? '● Reconnecting...'
+      : connStatus === 'connecting'
+        ? '● Connecting...'
+        : connStatus === 'error'
+          ? '● Connection Error'
+          : '● Idle';
+
   /* --------------------------------------------------------------------------
-     UI RENDERING: PERSISTENT TOP TURN BANNER (Visible on EVERY screen/modal!)
+     UI RENDERING: PERSISTENT TOP TURN BANNER
      -------------------------------------------------------------------------- */
   const renderTurnBanner = () => {
     if (mode !== 'game' || !pub || pub.phase === 'gameover') return null;
@@ -3661,6 +4011,7 @@ export default function App() {
      HOME SCREEN
      -------------------------------------------------------------------------- */
   if (mode === 'home') {
+    const busyJoining = connStatus === 'connecting' || connStatus === 'reconnecting';
     return (
       <div className="min-h-screen bt-bg text-[#f6eedb] px-4 py-8 flex items-center justify-center">
         <GlobalStyles />
@@ -3693,7 +4044,7 @@ export default function App() {
               />
             </div>
 
-            <button onClick={handleHostCreate} className="w-full py-3.5 rounded-2xl btn-gold text-sm font-black tracking-wide uppercase shadow-lg">
+            <button disabled={busyJoining} onClick={handleHostCreate} className="w-full py-3.5 rounded-2xl btn-gold text-sm font-black tracking-wide uppercase shadow-lg">
               Create Sanctuary (Host)
             </button>
 
@@ -3708,12 +4059,32 @@ export default function App() {
                 placeholder="CODE"
                 className="flex-1 rounded-xl px-3 py-3 text-center font-mono text-base font-black tracking-widest uppercase border bt-input"
               />
-              <button onClick={handleJoinRoom} className="px-6 py-3 rounded-xl btn-emerald text-sm font-black uppercase">
-                Join
+              <button disabled={busyJoining} onClick={handleJoinRoom} className="px-6 py-3 rounded-xl btn-emerald text-sm font-black uppercase">
+                {busyJoining ? 'Joining...' : 'Join'}
               </button>
             </div>
+
+            {(busyJoining || connStatus === 'error') && (
+              <div
+                className="rounded-2xl p-3 border text-xs space-y-2"
+                style={{
+                  backgroundColor: connStatus === 'error' ? '#420810' : '#10344d',
+                  borderColor: connStatus === 'error' ? '#ff7d87' : '#8ce0ff',
+                  color: '#fff8ee',
+                }}
+              >
+                <div className="font-bold">{connStatus === 'error' ? 'Connection Failed' : statusText}</div>
+                {connError && <div className="text-[11px] text-[#ffe4e8] leading-snug">{connError}</div>}
+                {busyJoining && (
+                  <button onClick={handleLeaveToHome} className="px-3 py-1.5 rounded-lg btn-ghost text-[11px] font-bold">
+                    Cancel
+                  </button>
+                )}
+              </div>
+            )}
+
             <p className="text-[11px] text-center text-[#c4b9a6]">
-              Zero credits or database needed — powered by PeerJS WebRTC.
+              Tip: Keep everyone on the same Wi-Fi with VPN / Private Relay turned off.
             </p>
           </div>
         </div>
@@ -3722,7 +4093,7 @@ export default function App() {
   }
 
   /* --------------------------------------------------------------------------
-     LOBBY SCREEN (6 Full Customization Tabs + Bots + Scene Previews)
+     LOBBY SCREEN
      -------------------------------------------------------------------------- */
   if (mode === 'lobby') {
     const canStart = lobbyPlayers.length >= Math.max(4, settings.minPlayers);
@@ -3737,26 +4108,55 @@ export default function App() {
 
         <div className="max-w-2xl mx-auto space-y-4">
           {/* Header Bar */}
-          <div className="bt-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 relative overflow-hidden">
+          <div className="bt-panel rounded-2xl p-4 space-y-2.5 relative overflow-hidden">
             <CornerFiligree pos="tl" /><CornerFiligree pos="tr" />
-            <div>
-              <div className="text-[10px] font-black uppercase tracking-widest text-[#c4b9a6]">Sanctuary Room Code</div>
-              <div className="font-mono text-3xl font-black tracking-widest text-[#f8d36f] leading-none mt-1">{roomCode}</div>
-              <div className="text-[10px] mt-1 font-semibold" style={{ color: connStatus === 'open' ? '#7ef2be' : connStatus === 'error' ? '#ff96a1' : '#8ce0ff' }}>
-                {connStatus === 'open' ? '● PeerJS Connected' : connStatus === 'local' ? '● Local / Bot Mode' : '● Connecting...'}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-[10px] font-black uppercase tracking-widest text-[#c4b9a6]">Sanctuary Room Code</div>
+                <div className="font-mono text-3xl font-black tracking-widest text-[#f8d36f] leading-none mt-1">{roomCode}</div>
+                <div className="text-[11px] mt-1 font-bold" style={{ color: statusColor }}>{statusText}</div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {connStatus !== 'open' && (
+                  <button onClick={handleManualReconnect} className="px-3.5 py-2 rounded-xl btn-emerald text-xs font-black">
+                    Reconnect
+                  </button>
+                )}
+                <button onClick={copyInviteLink} className="px-3.5 py-2 rounded-xl btn-sapphire text-xs font-black flex items-center gap-1.5">
+                  <SigilIcon name="copy" className="w-4 h-4" /> Link
+                </button>
+                <button onClick={() => setShowRulesModal(true)} className="px-3 py-2 rounded-xl btn-ghost text-xs font-bold">
+                  Rules
+                </button>
+                <button onClick={handleLeaveToHome} className="px-3 py-2 rounded-xl btn-ghost text-xs font-bold">
+                  Leave
+                </button>
               </div>
             </div>
-            <div className="flex flex-wrap gap-2">
-              <button onClick={copyInviteLink} className="px-3.5 py-2 rounded-xl btn-sapphire text-xs font-black flex items-center gap-1.5">
-                <SigilIcon name="copy" className="w-4 h-4" /> Link
-              </button>
-              <button onClick={() => setShowRulesModal(true)} className="px-3.5 py-2 rounded-xl btn-ghost text-xs font-bold">
-                Rules
-              </button>
-            </div>
+
+            {connError && (
+              <div className="rounded-xl px-3 py-2 border text-[11px] font-semibold" style={{
+                backgroundColor: connStatus === 'error' ? '#420810' : '#10344d',
+                borderColor: connStatus === 'error' ? '#ff7d87' : '#8ce0ff',
+                color: '#fff8ee',
+              }}>
+                {connError}
+                {connStatus === 'error' && (
+                  <span className="block mt-1 text-[#ffe4e8]">
+                    Try disabling VPN/iCloud Private Relay, avoiding Guest Wi-Fi, and keeping the Host screen open.
+                  </span>
+                )}
+              </div>
+            )}
+
+            {isHost && connStatus === 'open' && (
+              <div className="text-[10px] text-[#c4b9a6]">
+                Keep this Host screen awake & unlocked while family joins with code <span className="font-mono font-bold text-[#f8d36f]">{roomCode}</span>.
+              </div>
+            )}
           </div>
 
-          {/* Players List + Demo Bots */}
+          {/* Players List + Optional Bots */}
           <div className="bt-panel rounded-2xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-display text-sm font-black uppercase tracking-wider text-[#f8d36f]">
@@ -3774,23 +4174,28 @@ export default function App() {
               )}
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {lobbyPlayers.map((p) => (
-                <div key={p.sessionId} className="bt-card rounded-xl px-3 py-2 flex items-center justify-between gap-1">
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-[#f6eedb] truncate">{p.name}</div>
-                    <div className="text-[10px] font-semibold" style={{ color: p.isHost ? '#f8d36f' : p.isBot ? '#dfbeff' : '#7ef2be' }}>
-                      {p.isHost ? 'Host' : p.isBot ? 'Smart Bot' : 'Phone'}
+              {lobbyPlayers.map((p) => {
+                const liveLinked = p.isHost || p.isBot || !isHost || !!connsRef.current[p.sessionId]?.open;
+                return (
+                  <div key={p.sessionId} className="bt-card rounded-xl px-3 py-2 flex items-center justify-between gap-1">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#f6eedb] truncate">{p.name}</div>
+                      <div className="text-[10px] font-semibold" style={{
+                        color: p.isHost ? '#f8d36f' : p.isBot ? '#dfbeff' : liveLinked ? '#7ef2be' : '#ff96a1',
+                      }}>
+                        {p.isHost ? 'Host' : p.isBot ? 'Smart Bot' : liveLinked ? 'Phone ●' : 'Reconnecting'}
+                      </div>
                     </div>
+                    {isHost && !p.isHost && (
+                      <button onClick={() => removePlayer(p.sessionId)} className="text-xs font-black px-1.5 py-0.5 rounded bg-[#420810] text-[#ff96a1]">×</button>
+                    )}
                   </div>
-                  {isHost && !p.isHost && (
-                    <button onClick={() => removePlayer(p.sessionId)} className="text-xs font-black px-1.5 py-0.5 rounded bg-[#420810] text-[#ff96a1]">×</button>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
-          {/* Customization Tabs (Host editable, Guests read-only view) */}
+          {/* Customization Tabs */}
           <div className="flex overflow-x-auto gap-1.5 pb-1">
             {[
               { id: 'roles', label: 'Roles' },
@@ -3979,7 +4384,6 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* Starter Templates */}
                 <div className="flex flex-wrap gap-1.5">
                   {DSL_TEMPLATES.map((tpl) => (
                     <button
@@ -4035,7 +4439,6 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Live Preview Card */}
                 <div className="bt-card rounded-2xl p-3.5 space-y-2 border-2" style={{ borderColor: rbColor }}>
                   <div className="flex items-center gap-3">
                     <RoleArtwork roleName={rbName || parsedRb.name} icon={rbIcon} color={rbColor} size="w-12 h-12" />
@@ -4080,7 +4483,12 @@ export default function App() {
                             Edit
                           </button>
                           <button
-                            onClick={() => setCustomRoles((prev) => prev.filter((x) => x.id !== cr.id))}
+                            onClick={() => {
+                              const next = customRolesRef.current.filter((x) => x.id !== cr.id);
+                              customRolesRef.current = next;
+                              setCustomRoles(next);
+                              if (isHost && roomCodeRef.current) syncLobby(roomCodeRef.current, lobbyPlayersRef.current, settingsRef.current, next);
+                            }}
                             className="px-2.5 py-1 rounded-lg btn-crimson text-[10px] font-bold"
                           >
                             Delete
@@ -4101,7 +4509,7 @@ export default function App() {
                       key={k}
                       disabled={!isHost}
                       onClick={() => {
-                        setSettings({ ...pr.patch, deckCounts: { ...pr.patch.deckCounts }, customRoleCounts: {} });
+                        applySettings({ ...pr.patch, deckCounts: { ...pr.patch.deckCounts }, customRoleCounts: {} });
                         showMsg(`Loaded preset: ${pr.label}`);
                       }}
                       className="bt-card rounded-xl p-3 text-left border hover:border-[#f8d36f] transition"
@@ -4112,7 +4520,6 @@ export default function App() {
                   ))}
                 </div>
 
-                {/* Preview Ending Scenes & Sound Effects */}
                 <div className="bt-card rounded-2xl p-3.5 space-y-2 border border-[#c9a145]/70">
                   <div className="text-xs font-black uppercase tracking-wider text-[#f8d36f]">Preview Ending Scenes & Sound Effects</div>
                   <p className="text-[11px] text-[#ddd3c0]">Tap any button to preview its animated victory screen and Web Audio fanfare right now.</p>
@@ -4125,7 +4532,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* JSON Export / Import */}
                 <div className="space-y-2 pt-2 border-t border-[#4d3e5e]">
                   <div className="flex gap-2">
                     <button
@@ -4144,8 +4550,12 @@ export default function App() {
                       onClick={() => {
                         try {
                           const parsed = JSON.parse(rbImportText);
-                          if (parsed.settings) setSettings({ ...DEFAULT_SETTINGS, ...parsed.settings });
-                          if (Array.isArray(parsed.customRoles)) setCustomRoles(parsed.customRoles);
+                          const nextRoles = Array.isArray(parsed.customRoles) ? parsed.customRoles : customRolesRef.current;
+                          if (Array.isArray(parsed.customRoles)) {
+                            customRolesRef.current = nextRoles;
+                            setCustomRoles(nextRoles);
+                          }
+                          if (parsed.settings) applySettings({ ...DEFAULT_SETTINGS, ...parsed.settings });
                           showMsg('Imported configuration!');
                         } catch {
                           showMsg('Invalid JSON pasted.');
@@ -4183,7 +4593,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Scene Preview Modal */}
         {previewSceneType && (
           <div className="fixed inset-0 z-[140] p-4 flex items-center justify-center" style={{ backgroundColor: 'rgba(13,10,16,0.92)' }}>
             <div className="w-full max-w-md">
@@ -4205,7 +4614,6 @@ export default function App() {
           </div>
         )}
 
-        {/* Command Guide Modal */}
         {showGuideModal && (
           <div className="fixed inset-0 z-[140] p-3 flex items-center justify-center" style={{ backgroundColor: 'rgba(13,10,16,0.92)' }}>
             <div className="bt-panel w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-3xl p-5 space-y-4">
@@ -4228,7 +4636,6 @@ export default function App() {
           </div>
         )}
 
-        {/* Rules Modal */}
         {showRulesModal && (
           <div className="fixed inset-0 z-[140] p-3 flex items-center justify-center" style={{ backgroundColor: 'rgba(13,10,16,0.92)' }}>
             <div className="bt-panel w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-3xl p-5 space-y-4">
@@ -4257,7 +4664,7 @@ export default function App() {
   }
 
   /* --------------------------------------------------------------------------
-     GAME OVER ENDING SCREEN (With Unique Animated Faction Scenes + Jester Encore)
+     GAME OVER ENDING SCREEN
      -------------------------------------------------------------------------- */
   if (pub?.phase === 'gameover') {
     const hasJesterWin = (pub.jesterWinnerNames || []).length > 0;
@@ -4293,7 +4700,6 @@ export default function App() {
             </button>
           )}
 
-          {/* Full Role Reveal Roster */}
           <div className="bt-panel rounded-2xl p-4 space-y-2">
             <h3 className="font-display text-sm font-black uppercase text-[#f8d36f]">Final Role Reveals</h3>
             <div className="space-y-1.5">
@@ -4327,7 +4733,7 @@ export default function App() {
   }
 
   /* --------------------------------------------------------------------------
-     ACTIVE GAME SCREEN (Table | Hand & Duties | Role | Notes)
+     ACTIVE GAME SCREEN
      -------------------------------------------------------------------------- */
   const myLiving = !!myPlayer?.alive;
   const amQuarantined = pub?.quarantinedId === sessionId;
@@ -4350,7 +4756,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Mid-game Instant Jester Celebration Modal */}
       {jesterPopup && (
         <div className="fixed inset-0 z-[150] p-4 flex items-center justify-center" style={{ backgroundColor: 'rgba(13,10,16,0.92)' }}>
           <div className="w-full max-w-md">
@@ -4377,6 +4782,12 @@ export default function App() {
             <div className="text-xs font-bold text-[#ddd3c0]">
               Room {roomCode} · Cure: <span className="text-[#7ef2be]">{pub?.cureProgress}%</span> / {pub?.settings.cureTarget}%
             </div>
+            {connStatus !== 'open' && (
+              <div className="text-[10px] font-bold mt-0.5 flex items-center gap-2" style={{ color: statusColor }}>
+                <span>{statusText}</span>
+                <button onClick={handleManualReconnect} className="underline text-[#f8d36f]">Reconnect</button>
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <span className="px-2 py-1 rounded-lg text-[10px] font-black border" style={{ backgroundColor: '#420810', borderColor: '#ff7d87', color: '#ffe4e8' }}>
@@ -4419,7 +4830,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Pending Card Trade Prompt */}
         {pub.pendingExchange?.toId === sessionId && (
           <div className="bt-panel rounded-2xl p-4 border-2 border-[#f8d36f] space-y-2.5">
             <div className="text-xs font-black text-[#f8d36f] uppercase">Card Trade Offer from {pub.pendingExchange.fromName}</div>
@@ -4440,10 +4850,8 @@ export default function App() {
           </div>
         )}
 
-        {/* TABLE TAB */}
         {activeTab === 'table' && (
           <div className="space-y-3">
-            {/* Dawn Report */}
             {pub.dawnReport?.length > 0 && (
               <div className="bt-card rounded-2xl p-3 border border-[#c9a145]/70">
                 <div className="text-[10px] font-black uppercase text-[#f8d36f] mb-1">Dawn Report</div>
@@ -4451,7 +4859,6 @@ export default function App() {
               </div>
             )}
 
-            {/* Afternoon Voting Panel */}
             {pub.phase === 'afternoon' && (
               <div className="bt-panel rounded-2xl p-4 space-y-3 border border-[#8ce0ff]">
                 <div className="flex items-center justify-between">
@@ -4519,7 +4926,6 @@ export default function App() {
               </div>
             )}
 
-            {/* Afternoon Challenge Panel */}
             {pub.phase === 'challenge' && pub.challenge && (
               <div className="bt-panel rounded-2xl p-4 space-y-3 border border-[#f8d36f]">
                 {pub.challenge.type === 'CL' && (
@@ -4629,7 +5035,6 @@ export default function App() {
               </div>
             )}
 
-            {/* Player Roster */}
             <div className="bt-panel rounded-2xl p-4 space-y-2">
               <div className="flex items-center justify-between">
                 <h3 className="font-display text-sm font-black text-[#f8d36f]">Sanctuary Roster</h3>
@@ -4667,7 +5072,6 @@ export default function App() {
               <div className="text-[10px] text-[#c4b9a6] text-center">Tap any player card to cycle private suspect tag.</div>
             </div>
 
-            {/* Chronicle Log */}
             <div className="bt-panel rounded-2xl p-4 space-y-1.5 max-h-56 overflow-y-auto">
               <h3 className="font-display text-xs font-black uppercase text-[#f8d36f]">Chronicle Log</h3>
               {[...(pub.logs || [])].reverse().map((l) => (
@@ -4681,10 +5085,8 @@ export default function App() {
           </div>
         )}
 
-        {/* HAND & NIGHT DUTIES TAB */}
         {activeTab === 'hand' && (
           <div className="space-y-3">
-            {/* Private Morning/Night Feedback */}
             {priv?.nightFeedback && (
               <div className="bt-card rounded-2xl p-3 border border-[#8ce0ff]" style={{ backgroundColor: '#10344d' }}>
                 <div className="text-[10px] font-black uppercase text-[#8ce0ff]">Private Report</div>
@@ -4692,7 +5094,6 @@ export default function App() {
               </div>
             )}
 
-            {/* SK Random Task Live Tracker */}
             {priv?.role === 'Serial Killer' && myLiving && (
               <div className="bt-panel rounded-2xl p-3.5 border-2" style={{ borderColor: priv.skUnlocked ? '#ff7d87' : '#d3aaff' }}>
                 {priv.skUnlocked ? (
@@ -4719,7 +5120,6 @@ export default function App() {
               </div>
             )}
 
-            {/* Simultaneous NIGHT DUTIES Panel */}
             {pub.phase === 'night' && (
               <div className="bt-panel rounded-2xl p-4 space-y-3 border-2 border-[#d3aaff]">
                 <div className="flex items-center justify-between">
@@ -4733,7 +5133,6 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    {/* Plaguebearer */}
                     {priv?.faction === 'plaguebearer' && myLiving && (
                       <div className="space-y-2">
                         <div className="text-xs font-bold text-[#ff96a1]">Draw 2 Plague Cards — Play 1:</div>
@@ -4773,7 +5172,6 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* Plague Doctor */}
                     {priv?.role === 'Plague Doctor' && myLiving && !amQuarantined && (
                       <div className="space-y-2">
                         <div className="grid grid-cols-3 gap-1.5">
@@ -4794,7 +5192,6 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* Fortifier */}
                     {priv?.role === 'Fortifier' && myLiving && !amQuarantined && (
                       <select value={nightFortTarget} onChange={(e) => setNightFortTarget(e.target.value)} className="w-full rounded-xl px-3 py-2 text-xs border bt-input">
                         <option value="">Fortify a living player...</option>
@@ -4804,7 +5201,6 @@ export default function App() {
                       </select>
                     )}
 
-                    {/* Serial Killer Kill OR Jester Delayed Vengeance */}
                     {((priv?.role === 'Serial Killer' && myLiving && priv.skUnlocked) || priv?.jesterRevengeActive) && (
                       <select value={nightKillTarget} onChange={(e) => setNightKillTarget(e.target.value)} className="w-full rounded-xl px-3 py-2 text-xs border bt-input">
                         <option value="">{priv.jesterRevengeActive ? 'Jester Vengeance — pick victim...' : 'Serial Killer — pick victim...'}</option>
@@ -4812,7 +5208,6 @@ export default function App() {
                       </select>
                     )}
 
-                    {/* Custom Role Night Abilities */}
                     {customNightAbilities.map((ab) => (
                       <div key={ab.id} className="space-y-1.5">
                         <div className="text-xs font-bold text-[#f8d36f]">{ab.name}</div>
@@ -4827,7 +5222,6 @@ export default function App() {
                       </div>
                     ))}
 
-                    {/* Passive Decoy Night Watch */}
                     <div className="bt-card rounded-xl p-2.5 space-y-1">
                       <div className="text-[11px] font-bold text-[#c4b9a6]">Night Watch Check-In (Decoy for Passive Roles)</div>
                       <select value={nightWatchNote} onChange={(e) => setNightWatchNote(e.target.value)} className="w-full rounded-lg px-2 py-1.5 text-xs border bt-input">
@@ -4864,7 +5258,6 @@ export default function App() {
               </div>
             )}
 
-            {/* Privacy-Protected Hand */}
             <div className="bt-panel rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="font-display text-sm font-black text-[#f8d36f]">Your Hand ({priv?.hand?.length || 0})</h3>
@@ -4941,7 +5334,6 @@ export default function App() {
           </div>
         )}
 
-        {/* ROLE TAB */}
         {activeTab === 'role' && (
           <div className="bt-panel rounded-2xl p-4 space-y-3">
             <div className="flex items-center justify-between">
@@ -4982,7 +5374,6 @@ export default function App() {
           </div>
         )}
 
-        {/* NOTES TAB */}
         {activeTab === 'notes' && (
           <div className="bt-panel rounded-2xl p-4 space-y-3">
             <h3 className="font-display text-sm font-black text-[#f8d36f]">Private Deduction Notes</h3>
@@ -5026,6 +5417,10 @@ export default function App() {
               <h3 className="font-display text-base font-black text-[#f8d36f]">Table Controls</h3>
               <button onClick={() => setShowHostDrawer(false)} className="px-3 py-1 rounded-lg btn-ghost text-xs font-bold">Close</button>
             </div>
+            <div className="bt-card rounded-xl p-2.5 flex items-center justify-between text-xs">
+              <span className="font-bold" style={{ color: statusColor }}>{statusText}</span>
+              <button onClick={handleManualReconnect} className="px-2.5 py-1 rounded-lg btn-emerald text-[10px] font-black">Reconnect</button>
+            </div>
             <Toggle label="Sound Effects" checked={settings.soundEnabled} onChange={(v) => patchSetting('soundEnabled', v)} />
             {isHost && (
               <div className="space-y-2 pt-2 border-t border-[#4d3e5e]">
@@ -5042,6 +5437,9 @@ export default function App() {
                 </button>
               </div>
             )}
+            <button onClick={handleLeaveToHome} className="w-full py-2 rounded-xl btn-ghost text-xs font-bold">
+              Leave Room
+            </button>
           </div>
         </div>
       )}
